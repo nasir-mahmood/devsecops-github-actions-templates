@@ -1,42 +1,71 @@
 # CI for Python projects.
 # Source: https://github.com/nasir-mahmood/devsecops-github-actions-templates
 #
-# How to use:
-#   1. Save this file in your project as .github/workflows/ci.yml
-#   2. Change the Python version and commands in the "test" job if needed
-#   3. No Dockerfile? Delete the "docker" job
+# WHAT IT DOES
+#   Test      runs your tests
+#   Security  looks for leaked secrets, unsafe code, vulnerable packages and unsafe infrastructure settings
+#   Docker    builds your image, scans it, and publishes it (only from the main branch)
+#
+# HOW TO USE
+#   Save this file in your project as .github/workflows/ci.yml, commit it and push.
+#
+# WHAT IT ASSUMES (change the file if this is not true for you)
+#   - Your packages are listed in requirements.txt in the main folder.
+#   - Your tests run with pytest. The job fails if pytest finds no tests.
+#   - Your main branch is called "main".
+#   - You have a Dockerfile in the main folder. If not, delete the whole "docker" job.
+#   - You are happy to publish the image to GitHub. If not, delete the last two steps.
+#
+# Look for the word CHANGE to find the parts that are easy to adapt.
 name: CI
 
+# When the pipeline runs: on every pull request, and on every push to the main branch.
+# CHANGE: the branch name, or list several, for example [main, develop].
+#         Every branch in this list also publishes a Docker image.
 on:
   pull_request:
   push:
     branches: [main]
 
+# What the pipeline may do in your repository. "contents: read" lets it read the code and nothing else.
+# Only the docker job asks for more, because it publishes an image.
 permissions:
   contents: read
 
 jobs:
-  # 1. Build and test
+  # ---------------------------------------------------------------------------
+  # 1. TEST: install, check and test your code
+  # ---------------------------------------------------------------------------
   test:
     name: Test
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    runs-on: ubuntu-24.04 # A fixed version, so a GitHub upgrade does not surprise you
+    timeout-minutes: 20 # Stops a stuck job. CHANGE: raise it if your tests take longer
     steps:
+      # Downloads your code. The long code after "@" is an exact version of the action, and the
+      # comment after it shows the version number. Unlike a version tag, it cannot be moved to
+      # other code by an attacker. Dependabot can update it for you.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
-          persist-credentials: false
+          fetch-depth: 0 # Full Git history. SonarQube needs it to see which lines are new
+          persist-credentials: false # Do not leave the GitHub token on disk for later steps
 
+      # Installs Python and keeps downloaded packages between runs, so later runs are faster.
+      # CHANGE: python-version, to match the version you use in production.
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.14"
           cache: pip
 
+      # Installs your packages, plus pytest (tests) and ruff (lint).
+      # CHANGE: for Poetry or uv, replace this line with its install command.
       - run: pip install -r requirements.txt pytest ruff
+      # Finds common mistakes and unused code. CHANGE: delete this line if you do not want linting.
       - run: ruff check .
+      # CHANGE: use your own test command, for example "python manage.py test" for Django.
       - run: python -m pytest
 
-      # Optional. To turn on: add the variable SONAR_ENABLED=true and the secret SONAR_TOKEN
+      # Code quality and test coverage reports. This step is OFF until you turn it on.
+      # To turn on: add the variable SONAR_ENABLED=true and the secret SONAR_TOKEN
       # in the repository settings, and a sonar-project.properties file.
       - name: SonarQube
         if: vars.SONAR_ENABLED == 'true'
@@ -44,7 +73,19 @@ jobs:
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
 
-  # 2. Scan the code
+  # ---------------------------------------------------------------------------
+  # 2. SECURITY: four free scanners, no account needed
+  #
+  # Each scanner runs in its own container: "docker run" starts it, and
+  # -v "$PWD:/src" shares your code with it. The job fails if any scanner finds a problem.
+  #
+  # "if: !cancelled()" means: run this step even if the one before it failed,
+  # so one run shows you every problem.
+  #
+  # CHANGE: on an old project with many findings, add "continue-on-error: true" to a step.
+  #         It then reports problems without failing. Remove it after you fix them.
+  # CHANGE: update the version numbers (such as v8.30.1) from time to time. Dependabot does not.
+  # ---------------------------------------------------------------------------
   security:
     name: Security
     runs-on: ubuntu-24.04
@@ -52,27 +93,43 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
+          fetch-depth: 0 # Full Git history, because Gitleaks also checks old commits
           persist-credentials: false
 
+      # Finds passwords, API keys and tokens, including ones deleted in a later commit.
+      # If it finds a real one, replace that key first. It is no longer safe, even if you delete the line.
+      # --redact hides the secret in the log.
+      # False alarm? Copy the "Fingerprint" from the log into a file named .gitleaksignore
       - name: Gitleaks (secrets)
         run: >
           docker run --rm -v "$PWD:/src" -w /src zricethezav/gitleaks:v8.30.1
           git /src --redact --verbose
 
+      # Finds unsafe code, such as SQL injection or running commands built from user input.
+      # p/default is Semgrep's recommended set of rules. Only serious findings (ERROR) fail the job.
+      # CHANGE: add more rules with another --config, for example --config p/owasp-top-ten
+      # CHANGE: remove "--severity ERROR" to be stricter.
+      # False alarm? Add this comment to the end of the line: nosemgrep: rule-id
       - name: Semgrep (code)
         if: ${{ !cancelled() }}
         run: >
           docker run --rm -v "$PWD:/src" semgrep/semgrep:1.190.0
           semgrep scan --config p/default --severity ERROR --error --metrics off --disable-version-check
 
+      # Finds known vulnerabilities in the packages you use.
+      # --ignore-unfixed skips problems that have no fix yet, because you cannot act on them.
+      # CHANGE: use "--severity CRITICAL" to be less strict, or "MEDIUM,HIGH,CRITICAL" to be stricter.
+      # To accept a risk, add its CVE ID to a file named .trivyignore
       - name: Trivy (dependencies)
         if: ${{ !cancelled() }}
         run: >
           docker run --rm -v "$PWD:/src" -w /src aquasec/trivy:0.77.0
           fs /src --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1
 
-      # To accept a check you do not need, add its ID to --skip-check
+      # Finds unsafe settings in Dockerfiles, Terraform, Kubernetes, Helm and GitHub workflow files.
+      # --skip-framework turns off the scans that Gitleaks and Trivy already do.
+      # CKV_DOCKER_2 asks for a HEALTHCHECK. It is skipped because Kubernetes and ECS do their own.
+      # CHANGE: to skip a check you do not need, add its ID, for example CKV_DOCKER_2,CKV_AWS_144
       - name: Checkov (infrastructure)
         if: ${{ !cancelled() }}
         run: >
@@ -81,41 +138,59 @@ jobs:
           --skip-framework secrets sca_package sca_image
           --skip-check CKV_DOCKER_2
 
-  # 3. Build the Docker image, scan it, and publish it from main
+  # ---------------------------------------------------------------------------
+  # 3. DOCKER: build the image, scan it, then publish it
+  #
+  # No Dockerfile? Delete everything from here to the end of the file.
+  # ---------------------------------------------------------------------------
   docker:
     name: Docker
-    needs: [test, security]
+    needs: [test, security] # Starts only after both jobs pass
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
       contents: read
-      packages: write
+      packages: write # Needed to publish the image. Delete this line if you do not publish
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
+      # The image name is ghcr.io/<owner>/<repository>:<commit>, in lowercase because Docker requires it.
+      # Using the commit as the tag shows exactly which code is inside each image.
       - name: Set image name
         run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}:$GITHUB_SHA" >> "$GITHUB_ENV"
 
+      # Sets up BuildKit, the modern Docker builder. The build cache below needs it.
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
+      # Builds the image but does not publish it yet.
+      # CHANGE: if the Dockerfile is not in the main folder, add for example: file: docker/Dockerfile
       - name: Build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
-          load: true
+          load: true # Keep the image on this machine so the next steps can scan and publish it
           tags: ${{ env.IMAGE }}
+          # Save the build layers in the GitHub cache, so the next build is faster
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
+      # Scans the finished image: the operating system, the packages inside it, and any secrets.
+      # The image is saved to a file first, so the scanner does not need control of Docker.
+      # If it fails, the usual fix is a newer base image (the FROM line in your Dockerfile).
       - name: Trivy (image)
         run: |
           docker save "$IMAGE" -o image.tar
           docker run --rm -v "$PWD:/src" -w /src aquasec/trivy:0.77.0 \
             image --input /src/image.tar --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1
 
-      # Delete the two steps below if you do not want to publish the image
+      # The two steps below publish the image. They run only on a push, never on a pull request.
+      # github.token is created by GitHub for each run, so you do not need to add a password.
+      # CHANGE: delete both steps if you do not want to publish.
+      # CHANGE: for Docker Hub, change the image name above to docker.io/<user>/<name>:$GITHUB_SHA,
+      #         set registry to docker.io, and use your own username and an access token
+      #         saved as a repository secret.
       - name: Log in to GitHub Container Registry
         if: github.event_name == 'push'
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
@@ -124,6 +199,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ github.token }}
 
+      # Publishes the same image that was just scanned.
       - name: Publish
         if: github.event_name == 'push'
         run: docker push "$IMAGE"
