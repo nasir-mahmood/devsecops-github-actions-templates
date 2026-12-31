@@ -94,7 +94,11 @@ do one job per file, such as only testing or only scanning. Each file here has t
 build together.
 
 **Does it work in private repositories?** Yes. The results are in the job logs, so you do not need GitHub's paid
-security features. Private repositories do use your plan's Actions minutes.
+security features.
+
+**Does it cost anything?** In a public repository, GitHub's standard runners are
+[free](https://docs.github.com/en/billing/concepts/product-billing/github-actions). In a private repository, runs use the
+included Actions usage of the account that owns that repository.
 
 **How do I turn on SonarQube?** In **Settings > Secrets and variables > Actions**, add the variable
 `SONAR_ENABLED` with the value `true` and the secret `SONAR_TOKEN`. Then add a `sonar-project.properties` file,
