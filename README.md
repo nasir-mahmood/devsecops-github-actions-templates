@@ -1,12 +1,16 @@
-# GitHub Actions CI templates with security scanning
+# DevSecOps CI pipeline templates for GitHub Actions
 
 [![Check templates](https://github.com/nasir-mahmood/devsecops-github-actions-templates/actions/workflows/check.yml/badge.svg)](https://github.com/nasir-mahmood/devsecops-github-actions-templates/actions/workflows/check.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-Ready-to-use GitHub Actions CI workflows for **Node.js, TypeScript, Python, Java and Go**. Copy one file into your
-project and every pull request is tested, scanned for security problems, and built as a Docker image.
+Ready-to-use GitHub Actions workflow examples for **Node.js, TypeScript, Python, Java and Go**, with security scanning
+built in. Copy one `ci.yml` file into your project. Every pull request is then tested, scanned for leaked secrets, unsafe
+code and vulnerable packages, and built as a Docker image.
 
-All the tools are free to use, and you do not need any account or secret to start.
+- **One file per language.** There is nothing else to install or connect.
+- **Free tools:** Gitleaks, Semgrep, Trivy, Checkov and Docker. No account or secret is needed to start.
+- **Easy to read.** Comments explain every step and mark the parts you can change.
+- **Tested.** Every template's commands run on a small example app in this repository.
 
 ## Quick start
 
@@ -39,9 +43,10 @@ curl -fsSL $BASE/go.yml     -o .github/workflows/ci.yml   # Go
 | Java, Spring Boot (Maven) | [`workflows/java.yml`](workflows/java.yml) | `pom.xml` |
 | Go | [`workflows/go.yml`](workflows/go.yml) | `go.mod` |
 
-Each file works alone. A small working app for each one is in [`examples/`](examples).
+Each file works alone. Each language also has a short guide with a working example app:
+[Node.js and TypeScript](examples/node), [Python](examples/python), [Java](examples/java) and [Go](examples/go).
 
-## What the pipeline does
+## What the DevSecOps pipeline does
 
 ```mermaid
 flowchart LR
@@ -66,7 +71,7 @@ flowchart LR
 On a push to `main`, the image is published to GitHub Container Registry as `ghcr.io/<owner>/<repo>:<commit>`.
 To turn that off, delete the last two steps of the file.
 
-## A scan failed. What do I do?
+## How to fix a failed security scan
 
 | Tool | Fix it | If it is a false alarm |
 |---|---|---|
@@ -79,12 +84,18 @@ To turn that off, delete the last two steps of the file.
 **Existing projects** often fail on the first run, because the scans read all the code and its history. To see the
 results without blocking anyone, add `continue-on-error: true` to a step, and remove it once the findings are fixed.
 
-## Make the checks required
+## How to block a merge when a check fails
 
-A failed check does not stop a merge until you require it. Go to **Settings > Rules > Rulesets**, create a branch
+GitHub shows a failed check, but it does not stop a merge until you require it. Go to **Settings > Rules > Rulesets**, create a branch
 ruleset for `main`, turn on **Require status checks to pass**, and add `Test`, `Security` and `Docker`.
 
 ## Common questions
+
+**What is a DevSecOps pipeline?** It is a CI/CD pipeline that checks security automatically on every change, next to the
+normal tests. Problems are found in the pull request, not after release.
+
+**What is the difference between SAST, SCA and IaC scanning?** SAST checks the code you wrote. SCA checks the packages you
+installed. IaC scanning checks settings files such as Dockerfiles, Terraform and Kubernetes.
 
 **When should I not use this?** It covers CI only. It does not deploy, and it does not build images for several CPU
 types at once. The Java file is for Maven, not Gradle.

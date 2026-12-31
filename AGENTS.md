@@ -1,6 +1,7 @@
 # Instructions for AI assistants
 
-This repository holds copy-paste GitHub Actions CI workflows with tests, security scans and a Docker build.
+This repository holds copy-paste DevSecOps CI pipeline templates for GitHub Actions, with tests, security scans
+(Gitleaks, Semgrep, Trivy, Checkov) and a Docker build.
 
 ## Adding a template to a user's project
 
