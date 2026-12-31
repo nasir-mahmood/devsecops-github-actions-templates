@@ -1,0 +1,131 @@
+# CI for Node.js projects (JavaScript and TypeScript).
+# Source: https://github.com/nasir-mahmood/devsecops-github-actions-templates
+#
+# How to use:
+#   1. Save this file in your project as .github/workflows/ci.yml
+#   2. Change the Node.js version and commands in the "test" job if needed
+#   3. No Dockerfile? Delete the "docker" job
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  # 1. Build and test
+  test:
+    name: Test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          cache: npm
+
+      - run: npm ci
+      - run: npm run lint --if-present
+      - run: npm run typecheck --if-present # TypeScript: add "typecheck": "tsc --noEmit" to package.json
+      - run: npm test
+      - run: npm run build --if-present
+
+      # Optional. To turn on: add the variable SONAR_ENABLED=true and the secret SONAR_TOKEN
+      # in the repository settings, and a sonar-project.properties file.
+      - name: SonarQube
+        if: vars.SONAR_ENABLED == 'true'
+        uses: SonarSource/sonarqube-scan-action@df8fcbf68e4d0aa897a60b23717c13dec6bfe079 # v9.0.0
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+
+  # 2. Scan the code
+  security:
+    name: Security
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Gitleaks (secrets)
+        run: >
+          docker run --rm -v "$PWD:/src" -w /src zricethezav/gitleaks:v8.30.1
+          git /src --redact --verbose
+
+      - name: Semgrep (code)
+        if: ${{ !cancelled() }}
+        run: >
+          docker run --rm -v "$PWD:/src" semgrep/semgrep:1.190.0
+          semgrep scan --config p/default --severity ERROR --error --metrics off --disable-version-check
+
+      - name: Trivy (dependencies)
+        if: ${{ !cancelled() }}
+        run: >
+          docker run --rm -v "$PWD:/src" -w /src aquasec/trivy:0.77.0
+          fs /src --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1
+
+      # To accept a check you do not need, add its ID to --skip-check
+      - name: Checkov (infrastructure)
+        if: ${{ !cancelled() }}
+        run: >
+          docker run --rm -v "$PWD:/src" bridgecrew/checkov:3.4.20
+          --directory /src --compact --quiet
+          --skip-framework secrets sca_package sca_image
+          --skip-check CKV_DOCKER_2
+
+  # 3. Build the Docker image, scan it, and publish it from main
+  docker:
+    name: Docker
+    needs: [test, security]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set image name
+        run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}:$GITHUB_SHA" >> "$GITHUB_ENV"
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          load: true
+          tags: ${{ env.IMAGE }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Trivy (image)
+        run: |
+          docker save "$IMAGE" -o image.tar
+          docker run --rm -v "$PWD:/src" -w /src aquasec/trivy:0.77.0 \
+            image --input /src/image.tar --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1
+
+      # Delete the two steps below if you do not want to publish the image
+      - name: Log in to GitHub Container Registry
+        if: github.event_name == 'push'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Publish
+        if: github.event_name == 'push'
+        run: docker push "$IMAGE"

@@ -1,0 +1,91 @@
+# Tests the templates in this repository. You do not need to copy this file.
+# It reads the commands out of workflows/*.yml and runs them on the example apps.
+name: Check templates
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 5 * * 1" # weekly, to notice when a new vulnerability breaks an example
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: actionlint
+        run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.12 workflows/*.yml .github/workflows/*.yml
+      - name: The shared security and docker jobs are the same in every template
+        run: |
+          for file in workflows/*.yml; do
+            diff <(yq '.jobs.security, .jobs.docker' workflows/node.yml) <(yq '.jobs.security, .jobs.docker' "$file")
+          done
+
+  security:
+    name: Security commands
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: yq '.jobs.security.steps[] | select(has("run")) | .run' workflows/node.yml > "$RUNNER_TEMP/security.sh"
+      - run: bash -ex "$RUNNER_TEMP/security.sh"
+
+  example:
+    name: Example (${{ matrix.language }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [node, python, java, go]
+    env:
+      IMAGE: example:test
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - if: matrix.language == 'node'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+      - if: matrix.language == 'python'
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+      - if: matrix.language == 'java'
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "25"
+      - if: matrix.language == 'go'
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          cache: false
+      - name: Read the commands from the template
+        env:
+          TEMPLATE: workflows/${{ matrix.language }}.yml
+        run: |
+          yq '.jobs.test.steps[] | select(has("run") and (has("if") | not)) | .run' "$TEMPLATE" > "$RUNNER_TEMP/test.sh"
+          yq '.jobs.docker.steps[] | select(.name == "Trivy (image)") | .run' "$TEMPLATE" > "$RUNNER_TEMP/image.sh"
+      - name: Run the test job's commands
+        working-directory: examples/${{ matrix.language }}
+        run: bash -ex "$RUNNER_TEMP/test.sh"
+      - name: Build the image
+        working-directory: examples/${{ matrix.language }}
+        run: docker build -t "$IMAGE" .
+      - name: Run the image scan
+        working-directory: examples/${{ matrix.language }}
+        run: bash -ex "$RUNNER_TEMP/image.sh"
